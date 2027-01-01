@@ -43,7 +43,18 @@ def verify(job,part):
         if (job/filename).is_file():
             require(digest(job/filename)==receipt[key],'Job copy changed: '+filename)
     pruning=verify_pruning(job,build,receipt)
+    if 'rest_rebuild' in receipt or (job/'empty_rest.json').exists():
+        from path_recovery import same_rest_plan
+        retry=receipt['rest_rebuild'];old=read(job,'empty_rest.json')
+        full=read(job,'trial.json') if pruning=='verified' else build
+        require(old['failure']=='empty_rest' and old['failed_op']==retry['operation'] and
+                digest(job/'empty_rest.json')==retry['record_sha256'] and
+                same_rest_plan(old['plan'],full['plan']),
+                'Invalid REST recovery evidence')
     result=validate(build,check)
+    if 'live_frames' in receipt or (job/'display'/'ipw.tsv').exists():
+        from foreground import check_frames
+        require(check_frames(job,build,result['volumes_mm3'])==receipt.get('live_frames'),'Live frame evidence changed')
     for key in ('volumes_mm3','removed_mm3','net_mm3'):
         require(result[key]==receipt[key],'Inconsistent journal: '+key)
     plan=build['plan']
@@ -61,6 +72,9 @@ def verify(job,part):
         local=probe_box(job,plan)
         if not pilot or any('tolerance' in s for s in plan['steps']) or 'local_box' in receipt:
             require(local==receipt.get('local_box'),'Local surface evidence changed')
+    if plan.get('prism'):
+        from prism_compare import probe_prism
+        require(probe_prism(job,plan)==receipt.get('local_prism'),'Local prism evidence changed')
     issues=screen(result)
     require(not issues,'; '.join(issues))
     return dict(pruning=pruning,operations=len(check['operations']),bores=len(result['bores']),

@@ -13,6 +13,7 @@ import tempfile
 sys.dont_write_bytecode = True
 from review import digest
 from job_lock import exclusive_cam
+from nx_environment import nx_env
 from planner import sizes
 from pruning import empty_indexes, retained_build, match_paths
 
@@ -80,6 +81,7 @@ def validate_geometry(report,plan):
     require(len(signatures)==len(set(signatures)), 'Duplicate complete motion in program')
     if plan.get('milling_profile'):
         verify_milling_profile(plan)
+    if plan.get('milling_profile') or plan.get('prism'):
         display=report['stock_display']
         require(display['visible'] and display['visible_facets']==0 and display['translucency']==75
                 and display['color']==50 and display['face_count']==6 and display['shaded_edges'],
@@ -97,11 +99,11 @@ def validate_geometry(report,plan):
     for op,step in zip(report['operations'],plan['steps']):
         name=step['name']; tool=report['tools'][op['tool']]
         require(op['name']==name and op['geometry_parent']=='WORKPIECE','Wrong sequence or parent: '+name)
-        if plan.get('milling_profile'):require(op['program_group']=='PROGRAM','Wrong program group: '+name)
+        if plan.get('milling_profile') or plan.get('prism'):require(op['program_group']=='PROGRAM','Wrong program group: '+name)
         require(op['nx_findings']=={'Gouge':0,'Collision':0},'NX findings: '+name)
         require(tool['number']==step['number'] and abs(tool['diameter']-step['diameter'])<1e-5 and
                 tool['corner']==step.get('corner') and tool['length']>tool['flute']>0,'Tool mismatch: '+name)
-        if 'flute' in step and step['mode'] in ('HELIX','BOX'):
+        if 'flute' in step and step['mode'] in ('HELIX','BOX','PRISM'):
             require(abs(step['flute']-tool['flute'])<1e-5,'Flute mismatch: '+name)
         if step['mode']=='HELIX':
             check_helix(step,op,tool)
@@ -122,7 +124,14 @@ def validate_geometry(report,plan):
             if plan.get('milling_profile'):
                 require(op['percent_flat'] and all(abs(op[k]-step[k])<1e-6 for k in ('feed','rpm','stepover_pct')),
                         'Changed feed, speed or stepover: '+name)
-            if step['mode']=='BOX':
+            if step['mode']=='PRISM':
+                vec=step['vec'];stock=plan['stock']
+                limits=[sum(v*stock[k+3*int((v>0)==positive)] for k,v in enumerate(vec)) for positive in (False,True)]
+                low,high=op['projection']
+                require(limits[0]-.001<=low<=high<=limits[1]+.001,'Path out of bounds: '+name)
+                approach=step.get('entry_level',limits[1])
+                require(0<approach-low<=tool['flute']+.001,'Insufficient projected reach: '+name+' '+str([low,high,approach]))
+            elif step['mode']=='BOX':
                 check_box_depth(step,op,tool,plan['stock'])
             elif step['mode']=='INDEX':
                 require(op['min_cut_endpoint_z']>=plan['stock'][2]-tool['diameter']/2-0.01,'Indexed path below cutter envelope: '+name)
@@ -220,7 +229,7 @@ def write(path,data):
 
 
 @exclusive_cam()
-def run(source,out,runner,plan_only=False):
+def run(source,out,runner,plan_only=False,foreground=False):
     source=valid_source(source)
     require(runner.is_file(),'Check UGII_BASE_DIR')
     out.mkdir(parents=True,exist_ok=True)
@@ -234,19 +243,50 @@ def run(source,out,runner,plan_only=False):
     require(digest(raw)==original,'Input copy mismatch')
     results={}
     trial=None
+    first_failure=None
     phases=['plan'] if plan_only else ['build','check']
     while phases:
         phase=phases.pop(0)
-        env=dict(os.environ,UGII_LANG='english',NX12_PHASE=phase,NX12_JOB_DIR=str(job))
+        env=nx_env(NX12_PHASE=phase,NX12_JOB_DIR=str(job))
         journal=Path(__file__).resolve().with_name('ear_journal.py')
-        with (job/(phase+'.runner.log')).open('xb') as log:
-            subprocess.run([str(runner),str(journal)],cwd=job,env=env,check=True,timeout=1200,
+        env.pop('NX12_LIVE_ACTIVE',None)
+        if foreground and phase=='build':
+            from foreground import display_build
+            display_build(job,runner,journal,env)
+        else:
+            with (job/(phase+'.runner.log')).open('xb') as log:
+                subprocess.run([str(runner),str(journal)],cwd=job,env=env,check=True,timeout=1200,
                            stdout=log,stderr=subprocess.STDOUT)
         record='trial' if phase=='build' and (job/'trial.json').is_file() else phase
         result_file=job/(record+'.json')
         require(result_file.is_file(),'NX did not finish '+phase+'; inspect runner log in '+str(job))
         report=json.loads(result_file.read_text(encoding='utf-8'))
-        if 'error' in report:raise RuntimeError(report['error'])
+        if 'error' in report:
+            if (phase!='build' or foreground or first_failure is not None or record!='build'
+                    or report.get('failure')!='empty_rest'):
+                raise RuntimeError(report['error'])
+            # Only after NX has exited without saving. Keep the failed directory
+            # and start a clean session from a second hash-checked input copy.
+            failed=report['failed_op'];prior=report['plan']
+            require(any(x['name']==failed and x['mode'] in ('REST','BLEND') and x.get('rest')
+                        for x in prior['steps'][1:]),'Not a recoverable REST failure')
+            require(not any((job/n).exists() for n in ('candidate.prt','trial.prt','trial.json')) and
+                    digest(raw)==digest(source)==original,'Cannot retry changed or saved job')
+            first_failure=dict(operation=failed,record_sha256=digest(result_file))
+            print('Empty REST after local retry:',failed,'; one isolated rebuild',flush=True)
+            job=Path(tempfile.mkdtemp(prefix='nx12-',dir=str(out)))
+            print('Review directory:',job,flush=True)
+            shutil.copyfile(result_file,job/'empty_rest.json')
+            require(digest(job/'empty_rest.json')==first_failure['record_sha256'],'Retry evidence changed')
+            raw=job/'raw.prt';candidate=job/'candidate.prt'
+            shutil.copyfile(source,raw)
+            require(digest(raw)==original,'Retry copy mismatch')
+            phases.insert(0,'build')
+            continue
+        if phase=='build' and first_failure:
+            from path_recovery import same_rest_plan
+            require(same_rest_plan(prior,report['plan']),
+                    'Plan changed during isolated REST recovery')
         if phase=='plan':
             require(digest(raw)==digest(source)==original,'Unexpected input change')
             plan=report['plan']
@@ -280,6 +320,10 @@ def run(source,out,runner,plan_only=False):
     from stock_compare import compare,bores
     from receipt import save
     summary=validate(**results)
+    if first_failure:summary['rest_rebuild']=first_failure
+    if foreground:
+        from foreground import check_frames
+        summary['live_frames']=check_frames(job,results['build'],summary['volumes_mm3'])
     summary.update(input_sha256=original,candidate_sha256=candidate_hash,mesh=compare(job,dense=True),
                    bores=bores(job,results['build']['plan']),target_count=len(results['build']['plan']['targets']),
                    design_mm3=results['build']['plan']['design_mm3'],accepted=False,release='simulation only')
@@ -289,6 +333,9 @@ def run(source,out,runner,plan_only=False):
     if 'pocket' in results['build']['plan']:
         from box_compare import probe_box
         summary['local_box']=probe_box(job,results['build']['plan'])
+    if results['build']['plan'].get('prism'):
+        from prism_compare import probe_prism
+        summary['local_prism']=probe_prism(job,results['build']['plan'])
     summary['blocking']=screen(summary)
     write(job/'summary.json',summary)
     save(job)
@@ -309,9 +356,10 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source',type=Path)
     parser.add_argument('--output-dir',type=Path)
+    parser.add_argument('--live',action='store_true',help='Run the build in a separate interactive NX window')
     parser.add_argument('--plan-only',action='store_true',help='Check geometry and proposed strategy without creating CAM')
     args=parser.parse_args()
-    run(args.source,(args.output_dir or args.source.parent).resolve(),Path(os.environ['UGII_BASE_DIR'])/'NXBIN'/'run_journal.exe',args.plan_only)
+    run(args.source,(args.output_dir or args.source.parent).resolve(),Path(os.environ['UGII_BASE_DIR'])/'NXBIN'/'run_journal.exe',args.plan_only,args.live)
 
 
 if __name__=='__main__':main()

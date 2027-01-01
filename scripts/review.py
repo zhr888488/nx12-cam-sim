@@ -9,6 +9,7 @@ import subprocess
 import sys
 sys.dont_write_bytecode = True
 from job_lock import exclusive_cam
+from nx_environment import nx_env
 
 
 def digest(file):
@@ -39,7 +40,7 @@ def main():
     shutil.copyfile(source, copy)
     if digest(copy) != original:
         raise RuntimeError('Copy does not match the input; stop')
-    env = dict(os.environ, UGII_LANG='english', NX12_AUDIT_COPY=str(copy), NX12_AUDIT_OUTPUT=str(report))
+    env = nx_env(NX12_AUDIT_COPY=str(copy), NX12_AUDIT_OUTPUT=str(report))
     journal = Path(__file__).resolve().with_name('inspect_cam.py')
     subprocess.run([str(runner), str(journal)], env=env, cwd=out, check=True, timeout=240)
     if digest(source) != original or digest(copy) != original:

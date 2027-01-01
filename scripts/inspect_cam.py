@@ -94,6 +94,7 @@ def path_info(op):
             json.dumps(linear, separators=(',', ':')).encode('ascii')).hexdigest(),
             min_linear_z=min(t[1][2] for t in linear))
     if endpoints:
+        rec['projection']=[round(fn(sum(x*y for x,y in zip(p,(line.ToolAxis.X,line.ToolAxis.Y,line.ToolAxis.Z))) for p in endpoints),5) for fn in (min,max)]
         rec['cut_bounds']=[fn(p[i] for p in endpoints) for fn in (min,max) for i in range(3)]
     if cuts:
         rec.update(min_cut_endpoint_z=min(cuts), cut_z_levels=sorted(set(cuts))[:40])

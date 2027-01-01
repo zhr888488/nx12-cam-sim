@@ -21,11 +21,17 @@ def render(build,check,result):
         lines.append('|%s|T%d|%g / %s|%.2f|%.3f|%.3f|%d / %d|'%(
             op['name'],t['number'],t['diameter'],'钻' if t['corner'] is None else '%g'%t['corner'],
             op['cutting_length'],op['incoming_mm3'],delta,f['Gouge'],f['Collision']))
+    view=check.get('stock_display',{})
+    if result.get('rest_rebuild'):
+        lines+=['','清根空刀轨：%s 在首次建件重试后仍为空，已另开 NX 从原件重建，未删减工序。'%result['rest_rebuild']['operation']]
+    if plan.get('rest_retries'):
+        lines+=['','读取当前三维余料后重新生成：'+', '.join(plan['rest_retries'])+'。未跳过工序。']
+    if 'live_frames' in result:
+        lines+=['','前台显示 %d 个工序切后状态。每道加工前后体积均与独立重开再生核对；按工序刷新，不是逐插补点仿真。'%result['live_frames']['count']]
+    if view.get('box'):
+        lines+=['','重开核对原生包容体：关联目标 %d 个，透明度 %d%%，可见小平面体 %d 个。'%(
+                view['box']['linked_parts'],view['translucency'],view['visible_facets'])]
     if plan.get('milling_profile'):
-        view=check['stock_display']
-        if view.get('box'):
-            lines+=['','重开核对原生包容体：关联目标 %d 个，透明度 %d%%，可见小平面体 %d 个。'%(
-                    view['box']['linked_parts'],view['translucency'],view['visible_facets'])]
         lines+=['','### 铣削设置（仅离线模拟）','','|工序|部件余量 mm|层深 mm|平底步距 %|三维 IPW|转速|切削进给|',
                 '|---|---:|---:|---:|---|---:|---:|']
         for op in check['operations']:
@@ -54,6 +60,12 @@ def render(build,check,result):
         lines.append('- 加密面内抽样后两个方向各 %d / %d 点；最大差对应坐标 %s / %s mm。'%(
             mesh['ipw_to_target']['samples'],mesh['target_to_ipw']['samples'],
             mesh['ipw_to_target']['peak_xyz'],mesh['target_to_ipw']['peak_xyz']))
+    if 'local_prism' in result:
+        local=result['local_prism']
+        lines+=['','### 六棱柱局部复核','', '局部射线 %d 条。圆柱刀无法完全铣出数学尖角。下表是测得的局部最大差，不是零残料证明。超长刃、小径刀只供模拟；未确认实物刀具刚性。'%local['samples'],'',
+                '|区域|抽查数|最大差 mm|筛查限值 mm|','|---|---:|---:|---:|']
+        labels={'slot_corners':'矩形盲腔尖角','hex_corners':'六角盲腔尖角','hex_floor':'六角腔底','hex_walls':'六角腔壁','slot_floor':'矩形腔底','slot_walls':'矩形腔壁','boss_walls':'侧凸台外壁','boss_ends':'侧凸台端面','stem':'底部凸台'}
+        for k,v in local['regions'].items():lines.append('|%s|%d|%.6f|%.2f|'%(labels[k],v['count'],v['worst_mm'],v['screen_mm']))
     if 'ipw_topology' in mesh:
         topo=mesh['ipw_topology']
         lines.append('- IPW 连通表面 %d 个，含成对零体积薄片 %d 个。其余区域与目标实体数量一致时才可通过。'%(topo['regions'],topo['paired_sheets']))

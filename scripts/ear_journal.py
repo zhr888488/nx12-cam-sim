@@ -4,6 +4,7 @@ import os, sys, json, traceback, math
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import NXOpen, NXOpen.CAM as cam, NXOpen.UF, NXOpen.Features, NXOpen.GeometricUtilities
+from path_recovery import generate, EmptyRest, bind_rest_geometry
 from stock_display import show_stock, check_stock
 from inspect_cam import V, box, replace, findings, inspect, path_info
 from pruning import empty_indexes, match_paths, retained_build
@@ -11,7 +12,8 @@ from planner import layout, strategy, sizes, merge_vertical_halves, cutting_sett
 
 base = os.environ['NX12_JOB_DIR']
 phase = os.environ['NX12_PHASE']
-log = open(os.path.join(base,phase+'.log'),'x',encoding='utf-8')
+live=phase=='build' and os.environ.get('NX12_LIVE_ACTIVE')==base
+log = open(os.path.join(base,phase+'.log'),'a' if live else 'x',encoding='utf-8')
 
 
 def note(*args):
@@ -68,7 +70,8 @@ def geometry(p,uf,preview=False):
         records.append(dict(bounds=bounds,types=sorted(types),volume=v,signature=sorted(sig),
                             hidden=body.IsBlanked,block=block))
     from box_indexed import recognize
-    plan=recognize(records,faces)
+    from prism import recognize as prism_plan
+    plan=recognize(records,faces) or prism_plan(records,faces)
     if plan is None:
         plan=layout(records)
         chosen=merge_vertical_halves([f for f in faces if f['index'] in plan['target_ids']])
@@ -76,6 +79,7 @@ def geometry(p,uf,preview=False):
             from indexed import station_plan
             station_plan(plan,chosen)
         else:strategy(plan,chosen)
+    bind_rest_geometry(plan,faces)
     cutting_settings(plan)
     note('plan',plan)
     if preview:return plan
@@ -195,11 +199,17 @@ def build(p,setup,u,plan,parts,blank,faces):
     ordered=sequence(setup)
     if [op.Name for op in ordered]!=[step['name'] for step in plan['steps']]:
         raise ValueError('Unexpected new program order')
-    for op in ordered:
+    if live:return
+    for i,op in enumerate(ordered):
         name=op.Name
         note('generating',name)
-        setup.GenerateToolPath([op]); note(name,op.GetToolpathLength())
-        if not op.AskPathExists() or op.GetToolpathLength()<=0:raise ValueError('No path: '+name)
+        step=plan['steps'][i]
+        try:
+            if generate(setup,op,ordered[i-1] if i else None,step['mode'],note):
+                plan.setdefault('rest_retries',[]).append(name)
+        except EmptyRest as error:
+            error.plan=plan
+            raise
 
 
 def sequence(setup):
@@ -212,6 +222,11 @@ def sequence(setup):
 
 def save_new(part,filename):
     if os.path.exists(filename):raise ValueError('Output already exists')
+    if live and part.SaveOptions.DrawingCgmData:
+        # Do not request embedded previews of hidden drafting sheets on a
+        # new simulation copy. The source is never saved or edited.
+        part.SaveOptions.DrawingCgmData=False
+        note('No CGM preview generation on simulation copy')
     status=part.SaveAs(filename)
     try:
         if status.NumberUnsavedParts:raise RuntimeError('Unsaved parts: '+str(status.NumberUnsavedParts))
@@ -302,8 +317,12 @@ def main():
     trial_file=os.path.join(base,'trial.prt')
     s=NXOpen.Session.GetSession(); u=NXOpen.UF.UFSession.GetUFSession()
     source=trial_file if phase in ('snapshot','prune') else (os.path.join(base,'raw.prt') if create else candidate)
-    p,st=s.Parts.OpenBaseDisplay(source)
-    missing=st.NumberUnloadedParts; st.Dispose()
+    if live:
+        p=s.Parts.Work; missing=0
+        if p!=s.Parts.Display or os.path.normcase(p.FullPath)!=os.path.normcase(source):raise ValueError('Unexpected foreground part')
+    else:
+        p,st=s.Parts.OpenBaseDisplay(source)
+        missing=st.NumberUnloadedParts; st.Dispose()
     if missing or p.ComponentAssembly.RootComponent or p.PartUnits!=NXOpen.BasePart.Units.Millimeters:
         raise ValueError('Only standalone fully loaded millimetre parts are supported')
     if not s.IsCamSessionInitialized():s.CreateCamSession()
@@ -322,12 +341,28 @@ def main():
         setup=p.CreateCamSetup('mill_planar')
         build(p,setup,u,plan,parts,blank,faces)
         ops=sequence(setup)
+        if live:
+            show_stock(s,p,parts,blank,plan.get('pocket') or plan.get('side_slot'))
+            with open(os.path.join(base,'live-plan.json'),'x',encoding='utf8') as stream:json.dump(plan,stream)
+            with open(os.path.join(base,'display','axes.txt'),'x',encoding='ascii') as stream:
+                for step in plan['steps']:
+                    vec=step['holes'][0]['axis'] if step['mode']=='DRILL' else step.get('vec',[0,0,1])
+                    print(' '.join(str(x) for x in vec),file=stream)
+            with open(os.path.join(base,'display','modes.txt'),'x',encoding='ascii') as stream:
+                for step in plan['steps']:print(step['mode'],file=stream)
+            return 'prepared'
     else:
         setup=p.CAMSetup;ops=sequence(setup)
         display=check_stock(p,setup,u)
         before=[path_info(op) for op in ops]
         for op in ops:
             setup.GenerateToolPath([op]);note('regenerated',op.Name,op.GetToolpathLength())
+    return finish(s,p,u,setup,ops,missing,plan if create else None,display if not create else None,before if not create else None)
+
+
+def finish(s,p,u,setup,ops,missing,plan,display,before):
+    create=plan is not None
+    trial_file=os.path.join(base,'trial.prt');candidate=os.path.join(base,'candidate.prt')
     measured=measure_inputs(setup,ops)
     report=inspect(p,setup,u.Modeling);report['unloaded']=missing
     rows={row['name']:row for row in report['operations']}
@@ -339,7 +374,9 @@ def main():
         row['incoming_mm3']=measured[op.Name]
         note(op.Name,row['nx_findings'],row['incoming_mm3'])
     if create:
-        show_stock(s,p,parts,blank,plan.get('pocket'))
+        from stock_display import workpiece_bodies
+        parts,blank=workpiece_bodies(setup)
+        show_stock(s,p,parts,blank,plan.get('pocket') or plan.get('side_slot'))
         report['stock_display']=check_stock(p,setup,u)
         report['plan']=plan
         destination=trial_file if empty_indexes(report) else candidate
@@ -351,10 +388,39 @@ def main():
     return report
 
 
-try: out=main()
-except Exception:
-    out={'error':traceback.format_exc()}; note(out['error'])
-record='trial' if phase=='build' and 'error' not in out and os.path.isfile(os.path.join(base,'trial.prt')) else phase
-with open(os.path.join(base,record+'.json'),'x',encoding='utf8') as f:
-    json.dump(out,f,indent=2,ensure_ascii=False,allow_nan=False)
-log.close()
+def record_result(out):
+    record='trial' if phase=='build' and 'error' not in out and os.path.isfile(os.path.join(base,'trial.prt')) else phase
+    with open(os.path.join(base,record+'.json'),'x',encoding='utf8') as f:
+        json.dump(out,f,indent=2,ensure_ascii=False,allow_nan=False)
+
+
+def live_step():
+    global log
+    if log.closed:log=open(os.path.join(base,phase+'.log'),'a',encoding='utf-8')
+    if not live:raise ValueError('Only the independent display session can advance the build')
+    try:
+        if not os.path.isfile(os.path.join(base,'live-plan.json')):return main()
+        s=NXOpen.Session.GetSession();p=s.Parts.Work;u=NXOpen.UF.UFSession.GetUFSession()
+        if p!=s.Parts.Display or os.path.normcase(p.FullPath)!=os.path.normcase(os.path.join(base,'raw.prt')):raise ValueError('Part changed')
+        with open(os.path.join(base,'live-plan.json'),encoding='utf8') as stream:plan=json.load(stream)
+        ops=sequence(p.CAMSetup)
+        if [o.Name for o in ops]!=[step['name'] for step in plan['steps']]:raise ValueError('Program changed')
+        retries=os.path.join(base,'display','retries.txt')
+        if os.path.isfile(retries):
+            with open(retries,encoding='utf-8-sig') as stream:plan['rest_retries']=stream.read().splitlines()
+        record_result(finish(s,p,u,p.CAMSetup,ops,0,plan,None,None))
+        return 'saved'
+    except Exception:
+        note(traceback.format_exc());return 'failed'
+    finally:log.close()
+
+
+if not live:
+    try: out=main()
+    except EmptyRest as error:
+        out={'error':traceback.format_exc(),'failed_op':error.name,'failure':'empty_rest','plan':error.plan}
+        note(out['error'])
+    except Exception:
+        out={'error':traceback.format_exc()}; note(out['error'])
+    record_result(out)
+    log.close()
