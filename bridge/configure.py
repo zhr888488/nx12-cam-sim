@@ -12,7 +12,7 @@ from service import system_nx, HERE
 CLIENTS = ('WorkBuddy', 'Antigravity', 'DeepSeek', 'Doubao', 'MCP', 'CLI', 'All')
 
 
-def configure(root, nx, remote=None, client='All'):
+def configure(root, nx, remote=None, client='All', live=False):
     if client not in CLIENTS:
         raise ValueError('Unknown client')
     root=Path(root).resolve();nx=Path(nx).resolve()
@@ -34,6 +34,7 @@ def configure(root, nx, remote=None, client='All'):
         if f.exists() and f.read_text(encoding='utf8')==data:return
         with f.open('x',encoding='utf8') as fp:fp.write(data)
     config=dict(nx=str(nx))
+    if live:config['foreground']=True
     for field,folder in [('inbox','收件'),('output','交付'),('state','运行记录')]:
         target=root/folder;target.mkdir(exist_ok=True);config[field]=str(target)
     put('local.json',config)
@@ -58,6 +59,10 @@ def configure(root, nx, remote=None, client='All'):
         url=remote or 'https://nx12.example.invalid/mcp'))))
     put('DeepSeek.ps1',"& dsh --patch (Join-Path $PSScriptRoot 'DeepSeek.patch.yml') @args\nexit $LASTEXITCODE\n")
     put('启动任务队列.cmd','@echo off\nchcp 65001 >nul\n'+subprocess.list2cmdline([command,*args,'worker']).replace('%','%%')+'\n')
+    if live:
+        picker=[command,'-B','-X','utf8',str(HERE/'desktop.py'),str(root/'local.json')]
+        put('前台自动编程.cmd','@echo off\nsetlocal DisableDelayedExpansion\nchcp 65001 >nul\n'+
+            subprocess.list2cmdline(picker).replace('%','%%')+'\nset rc=%errorlevel%\npause\nexit /b %rc%\n')
     put('program.ps1','& '+' '.join(qp(x) for x in [command,'-B','-X','utf8',str(HERE/'pipeline.py'),str(root/'local.json')])+' @args\nexit $LASTEXITCODE\n')
     put('Doubao/插件/skills/nx12-cam/SKILL.md','''---
 name: nx12-cam
@@ -88,6 +93,7 @@ if __name__=='__main__':
     system_nx();p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('directory',type=Path);p.add_argument('--nx',default=os.environ.get('UGII_BASE_DIR'))
     p.add_argument('--client', choices=CLIENTS, default='All')
+    p.add_argument('--live',action='store_true',help='Show builds in a separate local NX desktop window')
     p.add_argument('--https',help='Approved private reverse proxy endpoint for Doubao')
     p.add_argument('--project',type=Path,help='Create new WorkBuddy and Antigravity workspace files')
     a=p.parse_args()
@@ -96,6 +102,6 @@ if __name__=='__main__':
         p.error('--project applies to WorkBuddy or Antigravity only')
     if a.https and a.client not in ('Doubao','All'):
         p.error('--https is for the Doubao template only')
-    root=configure(a.directory,a.nx,a.https,a.client)
+    root=configure(a.directory,a.nx,a.https,a.client,a.live)
     if a.project:install_project(root,a.project,a.client)
     print(root)

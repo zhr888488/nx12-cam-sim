@@ -6,7 +6,7 @@ import time
 from service import Service, require
 
 
-def run_pipeline(svc, filename, emit, *, interval=5, timeout=7200):
+def run_pipeline(svc, filename, emit, *, interval=5, timeout=7200, source_sha=None):
     require(svc.doctor()['ready'], 'Run nx_doctor and correct the local installation first')
 
     def finish(tool, value, expected=None):
@@ -15,7 +15,7 @@ def run_pipeline(svc, filename, emit, *, interval=5, timeout=7200):
         end = time.monotonic() + timeout
         previous = None
         while True:
-            marker = (row['state'], row.get('phase'))
+            marker = (row['state'], row.get('phase'), row.get('display'))
             if marker != previous:
                 emit(row)
                 previous = marker
@@ -28,7 +28,7 @@ def run_pipeline(svc, filename, emit, *, interval=5, timeout=7200):
             time.sleep(interval)
             row = svc.status(jid)
 
-    _, plan = finish('nx_plan', filename)
+    _, plan = finish('nx_plan', filename, source_sha)
     # Bind the queued build to this exact preflight, including concurrent submissions.
     program, built = finish('nx_program', filename, plan['input_sha256'])
     require(svc.lookup(program)['sha'] == plan['input_sha256'], 'Input changed after planning')

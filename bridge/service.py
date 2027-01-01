@@ -19,6 +19,7 @@ sys.path.insert(0,str(SCRIPTS))
 from review import digest
 from program import valid_source, require, run, validate, screen
 from job_lock import exclusive_cam
+from nx_environment import nx_env, nx_language
 
 INPUTS=('nx_plan','nx_analyze','nx_program')
 POST=('nx_simulate','nx_verify','nx_export')
@@ -63,6 +64,8 @@ class Service:
         self.config=Path(config).resolve(strict=True)
         data=read(self.config);system_nx()
         os.environ['UGII_BASE_DIR']=str(Path(data['nx']).resolve())
+        self.foreground=data.get('foreground',False)
+        require(type(self.foreground) is bool,'Invalid local display setting')
         self.runner=Path(os.environ['UGII_BASE_DIR'])/'NXBIN'/'run_journal.exe'
         self.inbox=Path(data['inbox']).resolve(strict=True)
         self.state=Path(data['state']).resolve(strict=True)
@@ -86,8 +89,8 @@ class Service:
             try:packages[key]=importlib.metadata.version(key)
             except importlib.metadata.PackageNotFoundError:packages[key]=None
         return dict(ready=sys.platform=='win32' and self.runner.is_file() and all(packages.values()),
-                    packages=packages,nx_runner=self.runner.is_file(),license='not checked until an NX job',
-                    offline_only=True,accepted=False,worker_active=self.worker_active(),tools=list(TOOLS),input='Inbox .prt basename only')
+                    packages=packages,nx_language=nx_language(),nx_runner=self.runner.is_file(),license='not checked until an NX job',
+                    offline_only=True,accepted=False,foreground=self.foreground,worker_active=self.worker_active(),tools=list(TOOLS),input='Inbox .prt basename only')
 
     def input(self,name):
         path=self.inbox/safe_leaf(name)
@@ -120,6 +123,13 @@ class Service:
         if state=='queued':
             with self.db() as db:
                 result['ahead']=db.execute("SELECT count(*) FROM jobs WHERE state IN ('running','queued') AND rowid<(SELECT rowid FROM jobs WHERE id=?)",(jid,)).fetchone()[0]
+        # The display policy comes from the workstation, never a model argument.
+        if state=='running' and self.foreground and row['tool']=='nx_program':
+            for log in (self.state/jid).glob('nx12-*/display/live.log'):
+                if not (log.parent/'complete.txt').exists():
+                    marks=[line[20:] for line in log.read_text(encoding='utf8',errors='replace').splitlines()
+                           if len(line)>20 and line[20].isdigit() and ' : ' in line]
+                    if marks:result['display']=marks[-1][:128]
         if row['result']:result['result']=json.loads(row['result'])
         return result
 
@@ -210,7 +220,7 @@ class Service:
         tool,arg,sha=row['tool'],row['arg'],row['sha']
         if tool in INPUTS:
             src=self.input(arg);require(digest(src)==sha,'Input changed while queued')
-            path=run(src,job,self.runner,tool!='nx_program')
+            path=run(src,job,self.runner,tool!='nx_program',foreground=self.foreground and tool=='nx_program')
             require(digest(src)==sha,'Input changed during job')
             if tool!='nx_program':
                 plan=read(path)['plan']
@@ -220,11 +230,11 @@ class Service:
                 if tool=='nx_plan':info.update(machine=plan['machine'],origin=plan['origin'],
                     steps=[{k:s[k] for k in ('name','mode','diameter','vec','flute','step','pitch') if k in s} for s in plan['steps']])
                 return info
-            base,=job.glob('nx12-*');summary=read(base/'summary.json')
+            record,=job.glob('nx12-*/summary.json');base=record.parent;summary=read(record)
             require(summary['input_sha256']==sha and summary['candidate_sha256']==digest(path) and not summary['blocking'],'Record mismatch')
             return metrics(summary,read(base/'check.json'))
         src=self.source_job(arg);folder=self.state/arg
-        part,=folder.glob('*.prt');base,=folder.glob('nx12-*')
+        part,=folder.glob('*.prt');record_file,=folder.glob('nx12-*/summary.json');base=record_file.parent
         require(digest(part)==sha and digest(base/'candidate.prt')==sha,'PRT changed')
         from verify_receipt import verify
         record=verify(base,part)
@@ -250,7 +260,7 @@ class Service:
 
 def diagnose(exc):
     message=str(exc).lower()
-    for term,reason in [('prior check missing or failed','Run nx_simulate and nx_verify successfully before export.'),('changed','Input or evidence changed; submit a fresh source.'),('already running','NX busy outside queue; retry after it exits.'),
+    for term,reason in [('no path after rest recovery','REST path still empty after recovery. No operation skipped. Inspect build.log and NX resources.'),('prior check missing or failed','Run nx_simulate and nx_verify successfully before export.'),('changed','Input or evidence changed; submit a fresh source.'),('already running','NX busy outside queue; retry after it exits.'),
                         ('license','Check NX CAM licensing locally.'),('existing cam','Input already contains CAM.'),('timeout','NX timeout; inspect local logs.'),
                         ('indexed box','Unsupported box geometry or insufficient tool reach.'),('ugii_base_dir','Check NX installation.'),
                         ('nx findings','NX findings; do not release.'),('standalone','Use a standalone metric part.')]:
@@ -270,7 +280,7 @@ def simulate(runner,job,base,part,sha):
     from stock_compare import compare,bores
     folder=job/'nx12-simulation';folder.mkdir()
     copy_new(part,folder/'candidate.prt',sha)
-    env=dict(os.environ,UGII_LANG='english',NX12_JOB_DIR=str(folder),NX12_PHASE='check')
+    env=nx_env(NX12_JOB_DIR=str(folder),NX12_PHASE='check')
     with (folder/'check.runner.log').open('xb') as log:
         subprocess.run([str(runner),str(SCRIPTS/'ear_journal.py')],env=env,cwd=folder,check=True,
                        timeout=1200,stdout=log,stderr=subprocess.STDOUT)
@@ -282,6 +292,9 @@ def simulate(runner,job,base,part,sha):
     if 'pocket' in plan:
         from box_compare import probe_box
         result['local_box']=probe_box(folder,plan)
+    if plan.get('prism'):
+        from prism_compare import probe_prism
+        result['local_prism']=probe_prism(folder,plan)
     require(not screen(result) and digest(folder/'candidate.prt')==sha==digest(part),'Simulation check failed')
     require(abs(result['net_mm3']-read(base/'summary.json')['net_mm3'])<.01,'Unstable final volume')
     return metrics(result,check)

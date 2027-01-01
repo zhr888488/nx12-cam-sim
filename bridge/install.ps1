@@ -1,5 +1,5 @@
 # Local installation only. No modification of existing client configuration.
-param([Parameter(Mandatory)][string]$Directory,[string]$NX=$env:UGII_BASE_DIR,[string]$Project,[string]$Https,
+param([Parameter(Mandatory)][string]$Directory,[string]$NX=$env:UGII_BASE_DIR,[string]$Project,[string]$Https,[switch]$Live,
       [ValidateSet('WorkBuddy','Antigravity','DeepSeek','Doubao','CLI','MCP','All')][string]$Client='All')
 $Client=@('WorkBuddy','Antigravity','DeepSeek','Doubao','CLI','MCP','All') -eq $Client | Select-Object -First 1
 if ($Project -and $Client -notin 'WorkBuddy','Antigravity','All') { throw 'Project is only for WorkBuddy or Antigravity' }
@@ -19,6 +19,7 @@ if ($LASTEXITCODE) {throw 'Dependency installation failed'}
 & $py -m pip check
 if ($LASTEXITCODE) {throw 'Inconsistent virtual environment'}
 $options=@('--client',$Client)
+if($Live){$options+='--live'}
 if($NX){$options+=@('--nx',$NX)}
 if($Project){$options+=@('--project',$Project)}
 if($Https){$options+=@('--https',$Https)}
