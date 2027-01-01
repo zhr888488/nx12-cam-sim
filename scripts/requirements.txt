@@ -1,0 +1,3 @@
+# Tested on external Windows Python 3.11 only. Not for the embedded NX Python.
+numpy==2.4.6
+vtk==9.3.1
