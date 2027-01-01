@@ -1,8 +1,18 @@
-# NX12 CAM Sim · v0.1.0-beta.1
+# NX12 CAM Sim · v0.2.0-beta.3
 
 [中文说明](README.md) · [Client setup](bridge/README.md) · [Verification](docs/validation.md)
 
 Generate a separate, editable NX12 CAM part and a review report from a supported, unprogrammed metric PRT. No Codex installation, model key, agent team or external HTTP service is required by the local engine. Choose **one** client or run the CLI alone.
+
+An empty REST or BLEND path is not proof that the stock is clear. With a valid previous path and input IPW, the engine retries the same operation once. Background builds can also restart once from an unchanged source if nothing was saved. Persistent failure blocks delivery. Install from this release into a fresh directory and submit the original unprogrammed part.
+
+## Interface language and progress
+
+This version removes the separate CAM progress window. All NX launches now inherit `UGII_LANG`, defaulting to `simpl_chinese` if unset. `NX12_CAM_LANG` is an optional local override for this tool only. `nx_doctor` reports the requested `nx_language`. No Windows or NX language preferences are written. Install from the new source tree to a fresh integration directory and point your client to the new configuration.
+
+## Watch a build
+
+Add `-Live` to the install command below on a logged-in Windows desktop with .NET Framework 4.x and Python Tk. Double-click `前台自动编程.cmd` to select a trusted local part or run the usual CLI. NX opens a separate copy, displays the stock and operation tree, changes camera direction, generates each path and uses native replay. Do not interact with that instance. The foreground simulation copy does not request embedded CGM drawing previews. Keep the original for drawing archival. Wait for independent background regeneration, simulation and verification after the window closes. After replay, NX displays the actual remaining workpiece for each operation. Follow progress via the console or `nx_status`; `display/live.log` records path lengths and removed volumes. This is per-operation stock removal, not continuous motion or machine simulation. Clients cannot enable this option remotely. The new rotated six-flat strategy is limited to a specific combination of axial and radial features. Rounded internal corners remain subject to drawing review.
 
 ## Windows quick start
 
