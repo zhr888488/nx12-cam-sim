@@ -26,11 +26,11 @@ class Driver(unittest.TestCase):
         self.calls = []
         self.indexed = True
         steps = [dict(name='01_ROUGH',mode='ROUGH'),dict(name='02_IDX_120_D4',mode='INDEX'),
-                 dict(name='03_REST',mode='REST')]
+                 dict(name='03_REST',mode='REST',rest=True)]
         ops = [dict(name=s['name'],kind='CavityMilling',tool='T1',length=8,cutting_length=5,events=6,
                     shapes={'1':6},has_path=True,needs_regen=False,motion_sha256=s['name'],incoming_mm3=v)
                for s,v in zip(steps,[100,70,70])]
-        self.trial = dict(plan=dict(steps=steps,stock=[0,0,0,5,5,4],design_mm3=55,targets=[1]),
+        self.trial = dict(plan=dict(steps=steps,stock=[0,0,0,5,5,4],design_mm3=55,targets=[1],origin=[0,0,4],machine='sim'),
                           operations=ops,tools={})
         self.prune = dict(unloaded=0,before=ops,after=ops[::2],removed=[steps[1]['name']])
         self.build = retained_build(self.trial,self.prune)
@@ -45,6 +45,14 @@ class Driver(unittest.TestCase):
         phase=env['NX12_PHASE'];self.calls.append(phase)
         self.assertFalse(self.target.exists())
         if phase=='build':
+            if self.fail in ('empty','twice','drift','dirty','saved','other') and (
+                    self.calls.count('build')==1 or self.fail=='twice'):
+                report=dict(error='No path',failed_op='03_REST',plan=deepcopy(self.trial['plan']))
+                if self.fail!='other':report['failure']='empty_rest'
+                if self.fail=='dirty':(cwd/'raw.prt').write_bytes(b'changed')
+                if self.fail=='saved':(cwd/'candidate.prt').write_bytes(b'partial')
+                if self.fail=='drift':report['plan']['steps'][2]['diameter']=2
+                program.write(cwd/'build.json',report);return
             if self.indexed:
                 (cwd/'trial.prt').write_bytes(b'with empty op')
                 program.write(cwd/'trial.json',self.trial)
@@ -80,6 +88,34 @@ class Driver(unittest.TestCase):
         self.assertEqual(self.target.read_bytes(),b'good')
         with self.assertRaisesRegex(ValueError,'overwrite'):self.generate()
         self.assertEqual(len(self.calls),4)
+
+    def test_rest_rebuild_preserves_first_failure(self):
+        self.fail='empty';self.generate()
+        self.assertEqual(self.calls,['build','build','snapshot','prune','check'])
+        dirs=list(self.out.glob('nx12-*'));self.assertEqual(len(dirs),2)
+        record,=self.out.glob('nx12-*/summary.json')
+        meta=json.loads(record.read_text('utf8'))['rest_rebuild']
+        dirs.remove(record.parent)
+        self.assertEqual(meta['operation'],'03_REST')
+        for path in (dirs[0]/'build.json',record.parent/'empty_rest.json'):
+            self.assertEqual(program.digest(path),meta['record_sha256'])
+
+    def test_retry_receipt_checks_full_trial_then_rejects_tampering(self):
+        from verify_receipt import verify
+        self.fail='empty';self.generate()
+        job,=self.out.glob('nx12-*/empty_rest.json')
+        # Stop at validation: the synthetic transport does not produce STL.
+        with patch('verify_receipt.validate',side_effect=RuntimeError('Reached checks')):
+            with self.assertRaisesRegex(RuntimeError,'Reached checks'):verify(job.parent,self.target)
+            with job.open('ab') as stream:stream.write(b' ')
+            with self.assertRaisesRegex(ValueError,'Invalid REST recovery'):verify(job.parent,self.target)
+
+    def test_rest_rebuild_bounded_and_fail_closed(self):
+        for reason,attempts in [('twice',2),('drift',2),('dirty',1),('saved',1),('other',1)]:
+            self.calls.clear();self.fail=reason
+            with self.subTest(reason=reason),self.assertRaises((RuntimeError,ValueError)):self.generate()
+            self.assertEqual(self.calls,['build']*attempts)
+            self.assertFalse(self.target.exists())
 
     def test_changed_trial_aborts_before_deletion(self):
         self.fail='snapshot'

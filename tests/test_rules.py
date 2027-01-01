@@ -120,6 +120,19 @@ class Gates(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Duplicate complete motion'):
             validate_geometry(self.b,self.b['plan'])
 
+    def test_prism_axis_reach_and_stock(self):
+        p=self.b['plan'];p.update(prism=True,offsets=[3.]*6)
+        p['steps'][0].update(mode='PRISM',vec=[-1,0,0],flute=20)
+        self.b['operations'][0].update(program_group='PROGRAM',tool_axes=[[-1,0,0]],projection=[-24,-9])
+        self.b['stock_display']=dict(visible=True,visible_facets=0,face_count=6,translucency=75,color=50,
+            shaded_edges=True,box=dict(feature='ToolingBox',offsets=[3]*6,linked_parts=1))
+        validate_geometry(self.b,p)
+        for mutation in (dict(tool_axes=[[1,0,0]]),dict(projection=[-32,-9]),dict(projection=[-24,1])):
+            record=deepcopy(self.b);record['operations'][0].update(mutation)
+            with self.assertRaises(ValueError):validate_geometry(record,p)
+        self.b['stock_display']['box']['offsets'][2]=0
+        with self.assertRaisesRegex(ValueError,'bounding body'):validate_geometry(self.b,p)
+
     def test_milling_and_box_readback(self):
         p=self.b['plan'];cutting_settings(p)
         self.b['stock_display']=dict(visible=True,visible_facets=0,face_count=6,translucency=75,color=50,
