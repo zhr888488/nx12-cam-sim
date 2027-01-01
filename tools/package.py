@@ -10,11 +10,11 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = 'nx12-cam-sim'
-VERSION = '0.1.0-beta.1'
-ALLOWED = {'.md','.py','.mjs','.ps1','.yaml','.yml'}
+VERSION = '0.2.0-beta.3'
+ALLOWED = {'.md','.py','.mjs','.ps1','.cs','.yaml','.yml'}
 SPECIAL = {'.gitattributes','.gitignore','LICENSE','tools/release-files.txt',
            'scripts/requirements.txt','bridge/requirements.txt'}
-EMBEDDED = {'ear_journal','bounded','inspect_cam','pruning','indexed','planner','stock_display','box_indexed'}
+EMBEDDED = {'ear_journal','bounded','path_recovery','inspect_cam','pruning','indexed','planner','prism','stock_display','box_indexed'}
 PRIVATE = re.compile(r'(?i)(?:[a-z]:[\\/]+(?:users|desk)[\\/]|/home/[\w.-]+/|[0-9a-f]{32,}'
                      r'|-----BEGIN [A-Z ]*PRIVATE KEY|(?:github_pat_|ghp_|sk-)[a-z0-9_-]{20,}'
                      r'|Bearer\s+[a-z0-9._~-]{24,}|(?:password|api_key|token)\s*=\s*[\'"][^\'"\n]{12,}[\'"])')
