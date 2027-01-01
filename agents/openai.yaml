@@ -1,0 +1,4 @@
+interface:
+  display_name: "NX12 CAM 离线编程"
+  short_description: "从独立毫米制 PRT 生成可编辑的铣削、钻孔刀路，并重开再生和复核毛坯。"
+  default_prompt: "用 $nx12-cam-sim 从未编程 PRT 另存可编辑的 CAM PRT，重开复算、检查刀路和材料去除，仅供离线仿真。"
